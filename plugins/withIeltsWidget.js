@@ -514,7 +514,7 @@ class IeltsFlashcardWidgetProvider : AppWidgetProvider() {
                 val pos = w.optString("pos", "")
                 val band = w.optString("band", "")
                 val topic = w.optString("topic", "")
-                val priority = w.optInt("priority", 2)
+                val isPinned = w.optBoolean("isPinned", false)
                 val meaning = w.optString("meaning", "")
                 val exEn = w.optString("writingExample", "")
                 val exVi = w.optString("writingExampleVi", "")
@@ -523,7 +523,8 @@ class IeltsFlashcardWidgetProvider : AppWidgetProvider() {
 
                 when (flipStep) {
                     0 -> {
-                        views.setTextViewText(R.id.widget_card_kicker, "MẶT 1/3 · BAND $band · P$priority · $topic")
+                        val pinTag = if (isPinned) "📌 GHIM · " else ""
+                        views.setTextViewText(R.id.widget_card_kicker, "\${pinTag}MẶT 1/3 · BAND $band · $topic")
                         views.setTextViewText(R.id.widget_card_title, word)
                         views.setTextViewText(R.id.widget_card_body, "Chạm để xem phiên âm & nghĩa tiếng Việt")
                         views.setTextViewText(R.id.widget_btn_flip, "Lật → Phiên âm")

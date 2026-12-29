@@ -1,6 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
-  ActivityIndicator,
   Alert,
   FlatList,
   Modal,
@@ -23,27 +22,42 @@ import * as Notifications from 'expo-notifications';
 
 import {
   DEFAULT_SETTINGS,
+  SCHEMA_VERSION,
   exportFullBackup,
   getDistinctFilters,
-  getPrioritizedQueue,
+  getPinnedWordsForDate,
   getStats,
+  getWordById,
+  getWordsForDate,
   loadActiveRoadmapPack,
   loadSettings,
-  promoteMissedWordsToP5,
   queryWords,
+  recordDailyStudy,
   restoreFullBackup,
   saveActiveRoadmapPack,
   saveSettings,
-  SCHEMA_VERSION,
+  setWordSwipeDecision,
   updateWordProgress,
   upsertWordPack,
 } from './src/db/database';
-import { rescheduleAllNotifications, sendTestNotification } from './src/services/notifications';
-import { syncWidgetData } from './src/services/widgetBridge';
+import {
+  rescheduleAllNotifications,
+  sendTestNotification,
+  syncPinnedNotifications,
+} from './src/services/notifications';
 import { pullSyncSnapshot, pushSyncSnapshot } from './src/services/syncService';
-import { getPalette, PASTEL_THEMES, PRIORITY_META } from './src/theme';
+import { syncWidgetData } from './src/services/widgetBridge';
+import { getPalette, PASTEL_THEMES } from './src/theme';
 import { StickerCard } from './src/components/StickerCard';
-import { AppSettings, PriorityLevel, RoadmapQuizPack, ThemeId, VocabWord } from './src/types';
+import { TinderSwipeDeck } from './src/components/TinderSwipeDeck';
+import {
+  addDaysToDateKey,
+  formatShortDate,
+  getLocalDateKey,
+  parseNoteJson,
+} from './src/utils/parseNoteFile';
+import { getQuoteForDate } from './src/data/quotes';
+import { AppSettings, RoadmapQuizPack, ThemeId, VocabWord } from './src/types';
 
 type TabKey = 'today' | 'library' | 'import' | 'quiz' | 'settings';
 
@@ -51,58 +65,60 @@ export default function App() {
   const [ready, setReady] = useState(false);
   const [tab, setTab] = useState<TabKey>('today');
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
-  const [stats, setStats] = useState({ total: 0, mastered: 0, review: 0, missed: 0, seen: 0 });
-  const [queue, setQueue] = useState<VocabWord[]>([]);
-  const [missedWords, setMissedWords] = useState<VocabWord[]>([]);
+  const [stats, setStats] = useState({ total: 0, mastered: 0, todayCount: 0, pinnedToday: 0, missed: 0 });
+  const [todayDeck, setTodayDeck] = useState<VocabWord[]>([]);
+  const [pinnedToday, setPinnedToday] = useState<VocabWord[]>([]);
+  const [topics, setTopics] = useState<string[]>(['Tất cả']);
+  const [sources, setSources] = useState<string[]>(['Tất cả nguồn']);
   const [roadmapPack, setRoadmapPack] = useState<RoadmapQuizPack | null>(null);
 
-  // Library state (paginated for UNLIMITED SQLite vocabulary!)
+  // Library pagination & filters
   const [libWords, setLibWords] = useState<VocabWord[]>([]);
   const [libOffset, setLibOffset] = useState(0);
   const [libHasMore, setLibHasMore] = useState(true);
-  const [topics, setTopics] = useState<string[]>(['Tất cả']);
-  const [sources, setSources] = useState<string[]>(['Tất cả nguồn']);
+  const [search, setSearch] = useState('');
   const [filterTopic, setFilterTopic] = useState('Tất cả');
   const [filterSource, setFilterSource] = useState('Tất cả nguồn');
   const [filterStage, setFilterStage] = useState(0);
-  const [filterBand, setFilterBand] = useState('Tất cả');
-  const [search, setSearch] = useState('');
 
-  // Detail modal
+  // Modal & Quiz state
   const [activeWord, setActiveWord] = useState<VocabWord | null>(null);
-
-  // Import state
-  const [jsonInput, setJsonInput] = useState('');
-  const [sourceTag, setSourceTag] = useState('Tự nhập JSON');
-
-  // Quiz state
-  const [quizMode, setQuizMode] = useState<'mcq' | 'cloze' | 'passage'>('mcq');
-  const [quizIndex, setQuizIndex] = useState(0);
-  const [quizSelected, setQuizSelected] = useState<number | null>(null);
-  const [quizAnswered, setQuizAnswered] = useState(false);
-  const [quizScore, setQuizScore] = useState(0);
+  const [quizMode, setQuizMode] = useState<'swipe' | 'mcq' | 'cloze' | 'passage'>('swipe');
+  const [mcqIdx, setMcqIdx] = useState(0);
+  const [mcqPicked, setMcqPicked] = useState<number | null>(null);
+  const [clozeIdx, setClozeIdx] = useState(0);
   const [clozeInput, setClozeInput] = useState('');
-  const [clozeResult, setClozeResult] = useState<{ ok: boolean; msg: string } | null>(null);
+  const [clozeResult, setClozeResult] = useState<null | boolean>(null);
   const [passageAnswers, setPassageAnswers] = useState<Record<number, number>>({});
-  const [passageChecked, setPassageChecked] = useState(false);
-  const [quizJsonText, setQuizJsonText] = useState('');
-  const [showQuizImporter, setShowQuizImporter] = useState(false);
+
+  // Import source tag
+  const [sourceTag, setSourceTag] = useState('');
+  const [syncBusy, setSyncBusy] = useState(false);
 
   const p = getPalette(settings.darkMode, settings.themeId);
+  const todayKey = getLocalDateKey();
+  const tomorrowKey = addDaysToDateKey(todayKey, 1);
+  const dailyQuote = getQuoteForDate(todayKey);
+  const last7Days = Array.from({ length: 7 }, (_, i) => {
+    const dk = addDaysToDateKey(todayKey, i - 6);
+    const done = (settings.streakHistory || []).includes(dk);
+    return { key: dk, label: dk === todayKey ? 'Nay' : dk.slice(8, 10), done };
+  });
 
-  const refreshCore = useCallback(async (nextSettings?: AppSettings) => {
-    const s = nextSettings ?? (await loadSettings());
-    const [st, q, m, flt, rp] = await Promise.all([
-      getStats(),
-      getPrioritizedQueue(18),
-      queryWords({ onlyMissed: true, limit: 30 }),
+  const refreshCore = useCallback(async () => {
+    const tk = getLocalDateKey();
+    const [s, st, td, pn, flt, rp] = await Promise.all([
+      loadSettings(),
+      getStats(tk),
+      getWordsForDate(tk, 18),
+      getPinnedWordsForDate(tk),
       getDistinctFilters(),
       loadActiveRoadmapPack(),
     ]);
     setSettings(s);
     setStats(st);
-    setQueue(q);
-    setMissedWords(m);
+    setTodayDeck(td);
+    setPinnedToday(pn);
     setTopics(flt.topics);
     setSources(flt.sources);
     setRoadmapPack(rp);
@@ -117,7 +133,6 @@ export default function App() {
         topic: filterTopic,
         source: filterSource,
         stage: filterStage,
-        band: filterBand,
         limit: 50,
         offset: nextOffset,
       });
@@ -130,7 +145,7 @@ export default function App() {
       }
       setLibHasMore(rows.length === 50);
     },
-    [search, filterTopic, filterSource, filterStage, filterBand, libOffset]
+    [search, filterTopic, filterSource, filterStage, libOffset]
   );
 
   useEffect(() => {
@@ -140,21 +155,23 @@ export default function App() {
       setReady(true);
     })();
 
-    // Tap notification -> open pastel flashcard or jump straight to 23:00 Quiz!
+    // Tap notification -> open pastel flashcard or jump straight to Tinder/Quiz review!
     const handleNotificationOpen = async (resp: Notifications.NotificationResponse | null) => {
       if (!resp) return;
       const data = resp.notification.request.content.data as any;
       if (data?.type === 'quiz') {
         setTab('quiz');
+        setQuizMode('swipe');
       } else if (data?.wordId) {
         if (data?.type !== 'test') {
-          await updateWordProgress(String(data.wordId), { seenToday: true, missed: false });
+          await updateWordProgress(String(data.wordId), { seenToday: true });
         }
-        const found = (await getPrioritizedQueue(200)).find(w => w.id === data.wordId);
+        const found = await getWordById(String(data.wordId));
         if (found) setActiveWord(found);
         await refreshCore();
       }
     };
+
     Notifications.getLastNotificationResponseAsync().then(handleNotificationOpen);
     const sub = Notifications.addNotificationResponseReceivedListener(handleNotificationOpen);
     return () => sub.remove();
@@ -162,7 +179,7 @@ export default function App() {
 
   useEffect(() => {
     if (ready) refreshLibrary(true);
-  }, [search, filterTopic, filterSource, filterStage, filterBand]);
+  }, [search, filterTopic, filterSource, filterStage]);
 
   const speak = (text: string) => {
     Speech.stop();
@@ -173,231 +190,338 @@ export default function App() {
     const updated = { ...settings, ...patch };
     setSettings(updated);
     await saveSettings(updated);
-    if (patch.startHour !== undefined || patch.endHour !== undefined || patch.quizStartHour !== undefined || patch.autoNotify !== undefined) {
+    if (
+      patch.startHour !== undefined ||
+      patch.endHour !== undefined ||
+      patch.quizStartHour !== undefined ||
+      patch.autoNotify !== undefined
+    ) {
       await rescheduleAllNotifications(updated).catch(() => {});
     } else if (patch.themeId !== undefined || patch.darkMode !== undefined) {
       await syncWidgetData(updated).catch(() => {});
     }
   };
 
-  const handleImportJson = async () => {
+  /**
+   * Unified file-note uploader (.json / .txt / .md) — eliminates phone copy-paste limits!
+   * Auto-detects backup snapshots, roadmap+quiz packs, or vocab schedule arrays.
+   */
+  const handlePickNoteFile = async (mode: 'vocab' | 'quiz' | 'backup') => {
     try {
-      const parsed = JSON.parse(jsonInput);
-      const list = Array.isArray(parsed) ? parsed : parsed.words || [parsed];
-      const tag = parsed.source || parsed.packName || sourceTag || 'Tự nhập JSON';
-      const { added, enriched } = await upsertWordPack(list, tag);
+      const res = await DocumentPicker.getDocumentAsync({
+        type: ['application/json', 'text/plain', 'text/*', '*/*'],
+        copyToCacheDirectory: true,
+      });
+      if (res.canceled || !res.assets?.[0]) return;
+      const file = res.assets[0];
+      const raw = await FileSystem.readAsStringAsync(file.uri, {
+        encoding: FileSystem.EncodingType.UTF8,
+      });
+      const parsed = parseNoteJson(raw);
+
+      if (mode === 'backup') {
+        const count = await restoreFullBackup(parsed);
+        await refreshCore();
+        await refreshLibrary(true);
+        Alert.alert('Khôi phục thành công', `Đã khôi phục ${count} từ vựng và cài đặt.`);
+        return;
+      }
+
+      const fallbackSource = sourceTag.trim() || file.name?.replace(/\.(json|txt|md)$/i, '') || 'File note';
+      let summary: string[] = [];
+
+      if (Array.isArray(parsed)) {
+        const r = await upsertWordPack(parsed, fallbackSource, todayKey);
+        summary.push(`Đã nhập ${r.added} từ mới, cập nhật ${r.enriched} từ (lịch ${r.days} ngày).`);
+      } else {
+        if (parsed.quizzes || parsed.roadmap) {
+          await saveActiveRoadmapPack(parsed as RoadmapQuizPack);
+          setRoadmapPack(parsed as RoadmapQuizPack);
+          setMcqIdx(0);
+          setMcqPicked(null);
+          setClozeIdx(0);
+          setClozeInput('');
+          setClozeResult(null);
+          setPassageAnswers({});
+          summary.push(`Đã nạp lộ trình & đề kiểm tra "${parsed.packName || fallbackSource}".`);
+        }
+        const wordsList = Array.isArray(parsed.words) ? parsed.words : [];
+        if (wordsList.length > 0) {
+          const r = await upsertWordPack(
+            wordsList,
+            parsed.source || parsed.packName || fallbackSource,
+            parsed.startDate || todayKey
+          );
+          summary.push(`Đã xếp lịch ${r.added} từ mới, cập nhật ${r.enriched} từ (${r.days} ngày).`);
+        }
+      }
+
+      if (!summary.length) {
+        Alert.alert('Không tìm thấy dữ liệu', 'File chưa có mảng "words" hoặc "quizzes/roadmap".');
+        return;
+      }
+
       await refreshCore();
       await refreshLibrary(true);
-      setJsonInput('');
-      Alert.alert('Nhập thành công', `Đã thêm ${added} từ mới và bổ sung ${enriched} bản dịch vào "${tag}". Tiến độ cũ giữ nguyên 100%!`);
-    } catch {
-      Alert.alert('Lỗi JSON', 'Vui lòng kiểm tra lại dấu ngoặc/phẩy của chuỗi JSON.');
+      setSourceTag('');
+      Alert.alert('Nhập file note thành công', summary.join('\n'));
+      if (mode === 'quiz') {
+        setTab('quiz');
+      }
+    } catch (e: any) {
+      Alert.alert('Lỗi đọc file note', e?.message || 'Vui lòng kiểm tra lại file .json / .txt / .md.');
     }
   };
 
-  const handlePickJsonFile = async (mode: 'pack' | 'backup' | 'quiz') => {
-    const res = await DocumentPicker.getDocumentAsync({ type: 'application/json', copyToCacheDirectory: true });
-    if (res.canceled || !res.assets?.length) return;
-    try {
-      const raw = await FileSystem.readAsStringAsync(res.assets[0].uri);
-      const parsed = JSON.parse(raw);
-      if (mode === 'backup') {
-        const changed = await restoreFullBackup(parsed);
-        Alert.alert('Khôi phục thành công', `Đã khôi phục/gộp ${changed} mục dữ liệu.`);
-      } else if (mode === 'quiz') {
-        await saveActiveRoadmapPack(parsed);
-        Alert.alert('Đã nạp đề & lộ trình', parsed.packName || 'Gói đề kiểm tra mới');
-        setQuizIndex(0); setQuizAnswered(false); setShowQuizImporter(false);
-      } else {
-        const list = Array.isArray(parsed) ? parsed : parsed.words || [];
-        const name = parsed.source || parsed.packName || res.assets[0].name;
-        const { added, enriched } = await upsertWordPack(list, name);
-        await applySettings({ lastPackName: name });
-        Alert.alert('Cập nhật gói thành công', `+${added} từ mới, bổ sung ${enriched} bản dịch. Toàn bộ từ cũ & lịch ôn giữ nguyên!`);
-      }
-      await refreshCore();
-      await refreshLibrary(true);
-    } catch {
-      Alert.alert('Không đọc được file', 'File JSON không đúng định dạng.');
-    }
+  const handleSwipeDecision = async (word: VocabWord, decision: 'remember' | 'repeat_tomorrow') => {
+    await setWordSwipeDecision(word.id, decision, tomorrowKey);
+    const updatedSettings = await recordDailyStudy(todayKey);
+    setSettings(updatedSettings);
+    const st = await getStats(todayKey);
+    setStats(st);
+    // Keep pinned preview accurate right away
+    setPinnedToday(await getPinnedWordsForDate(todayKey));
+    // Queue (or cancel) tomorrow's sticky notification immediately
+    await syncPinnedNotifications(todayKey, updatedSettings.startHour).catch(() => {});
   };
 
   const handleExportBackup = async () => {
     try {
-      const data = await exportFullBackup();
-      const fileUri = `${FileSystem.cacheDirectory}ielts_pulse_backup_${Date.now()}.json`;
-      await FileSystem.writeAsStringAsync(fileUri, JSON.stringify(data, null, 2));
+      const payload = await exportFullBackup();
+      const fileUri = `${FileSystem.documentDirectory}ielts_pulse_backup_v7_${todayKey}.json`;
+      await FileSystem.writeAsStringAsync(fileUri, JSON.stringify(payload, null, 2));
       if (await Sharing.isAvailableAsync()) {
-        await Sharing.shareAsync(fileUri, { mimeType: 'application/json', dialogTitle: 'Xuất bản sao lưu IELTS Pulse' });
+        await Sharing.shareAsync(fileUri);
       } else {
-        Alert.alert('Đã xuất file', fileUri);
+        Alert.alert('Đã lưu sao lưu', fileUri);
       }
-    } catch {
-      Alert.alert('Lỗi', 'Không thể xuất file sao lưu lúc này.');
+    } catch (e: any) {
+      Alert.alert('Lỗi sao lưu', e?.message || 'Không thể xuất file.');
     }
   };
 
-  const handleApplyQuizJson = async () => {
+  const handlePushSync = async () => {
+    setSyncBusy(true);
     try {
-      const parsed = JSON.parse(quizJsonText);
-      if (!parsed?.quizzes) {
-        Alert.alert('Thiếu dữ liệu', 'JSON cần có trường "quizzes".');
-        return;
-      }
-      await saveActiveRoadmapPack(parsed);
+      await pushSyncSnapshot(settings);
+      Alert.alert('Đồng bộ thành công', 'Đã đẩy kho từ vựng và tiến độ lên Cloud.');
+    } catch (e: any) {
+      Alert.alert('Lỗi đồng bộ', e?.message || 'Kiểm tra lại URL/Key Supabase.');
+    } finally {
+      setSyncBusy(false);
+    }
+  };
+
+  const handlePullSync = async () => {
+    setSyncBusy(true);
+    try {
+      const n = await pullSyncSnapshot(settings);
       await refreshCore();
       await refreshLibrary(true);
-      setQuizIndex(0); setQuizAnswered(false); setPassageAnswers({}); setPassageChecked(false);
-      setShowQuizImporter(false);
-      Alert.alert('Đã áp dụng', 'Lộ trình & bộ đề kiểm tra khó đã sẵn sàng!');
-    } catch {
-      Alert.alert('Lỗi cú pháp JSON', 'Vui lòng kiểm tra lại định dạng JSON từ Gemini.');
+      Alert.alert('Tải đồng bộ xong', `Đã hợp nhất ${n} từ vựng về máy.`);
+    } catch (e: any) {
+      Alert.alert('Lỗi đồng bộ', e?.message || 'Không tải được dữ liệu Cloud.');
+    } finally {
+      setSyncBusy(false);
     }
   };
 
-  if (!ready) {
-    return (
-      <View style={[styles.center, { backgroundColor: p.paper }]}>
-        <ActivityIndicator size="large" color="#3d434c" />
-        <Text style={[styles.bodyBold, { color: p.ink, marginTop: 10 }]}>Đang mở sổ tay SQLite...</Text>
-      </View>
-    );
-  }
+  const mcqList = roadmapPack?.quizzes?.mcq || [];
+  const clozeList = roadmapPack?.quizzes?.cloze || [];
+  const passage = roadmapPack?.quizzes?.passage;
 
   return (
     <SafeAreaProvider>
-      <SafeAreaView style={[styles.root, { backgroundColor: p.paper }]}>
+      <SafeAreaView style={[styles.safe, { backgroundColor: p.paper }]}>
         <StatusBar style={settings.darkMode ? 'light' : 'dark'} />
 
+        {/* Header */}
+        <View style={[styles.header, { borderBottomColor: p.border }]}>
+          <View>
+            <Text style={[styles.brand, { color: p.ink }]}>IELTS Pulse</Text>
+            <Text style={[styles.subBrand, { color: p.inkMuted }]}>
+              Lịch ngày {formatShortDate(todayKey)} · {stats.total} từ · Ghim {pinnedToday.length}
+            </Text>
+          </View>
+          <View style={[styles.streakPill, { backgroundColor: p.butter, borderColor: p.border }]}>
+            <Text style={styles.streakText}>🔥 {settings.streak} ngày</Text>
+          </View>
+        </View>
+
         <View style={{ flex: 1 }}>
-          {/* TAB 1: HÔM NAY */}
+          {/* TAB: HÔM NAY */}
           {tab === 'today' && (
             <ScrollView contentContainerStyle={styles.scrollPad}>
-              <Text style={[styles.heroTitle, { color: p.ink }]}>Hôm nay học gì?</Text>
-              <Text style={[styles.subText, { color: p.inkMuted }]}>
-                Nhắc tự động {settings.startHour}:00–{settings.endHour}:00 · {settings.quizStartHour}:00 kiểm tra tối · Kho SQLite vô hạn
-              </Text>
+              <Text style={[styles.heroTitle, { color: p.ink }]}>Lịch học hôm nay</Text>
 
-              {missedWords.length > 0 && (
-                <StickerCard stripeColor={p.blush} borderColor={p.border} cardColor={p.card} shadowColor={p.shadow}>
-                  <View style={styles.rowBetween}>
-                    <Text style={[styles.cardHeading, { color: p.ink }]}>Bỏ lỡ hôm nay ({missedWords.length})</Text>
-                    <TouchableOpacity
-                      onPress={async () => {
-                        const c = await promoteMissedWordsToP5();
-                        await refreshCore();
-                        Alert.alert('Đã đẩy ưu tiên', `Đã chuyển ${c} từ bỏ lỡ lên P5 cho ngày mai!`);
-                      }}>
-                      <Text style={[styles.linkText, { color: p.ink }]}>Đẩy lên P5 →</Text>
-                    </TouchableOpacity>
-                  </View>
-                  <Text style={[styles.subText, { color: p.inkMuted, marginTop: 4 }]}>
-                    {missedWords.slice(0, 6).map(w => w.word).join(', ')}
+              <View style={styles.statRow}>
+                <StickerCard stripeColor={p.mint} borderColor={p.border} cardColor={p.card} shadowColor={p.shadow} style={{ flex: 1 }}>
+                  <Text style={[styles.statNum, { color: p.ink }]}>{todayDeck.length}</Text>
+                  <Text style={[styles.statLbl, { color: p.inkMuted }]}>Từ hôm nay</Text>
+                </StickerCard>
+                <StickerCard stripeColor={p.blush} borderColor={p.border} cardColor={p.card} shadowColor={p.shadow} style={{ flex: 1 }}>
+                  <Text style={[styles.statNum, { color: p.ink }]}>{pinnedToday.length}</Text>
+                  <Text style={[styles.statLbl, { color: p.inkMuted }]}>Đang ghim 📌</Text>
+                </StickerCard>
+                <StickerCard stripeColor={p.sage} borderColor={p.border} cardColor={p.card} shadowColor={p.shadow} style={{ flex: 1 }}>
+                  <Text style={[styles.statNum, { color: p.ink }]}>{stats.mastered}</Text>
+                  <Text style={[styles.statLbl, { color: p.inkMuted }]}>Đã nhớ</Text>
+                </StickerCard>
+              </View>
+
+              {/* Duolingo-style Streak & Bilingual Motivational Quote */}
+              <StickerCard stripeColor={p.butter} borderColor={p.border} cardColor={p.card} shadowColor={p.shadow}>
+                <View style={styles.rowBetween}>
+                  <Text style={[styles.cardHeading, { color: p.ink }]}>
+                    🔥 Chuỗi học {settings.streak} ngày liên tiếp
                   </Text>
+                  <Text style={[styles.smallMuted, { color: p.inkMuted, fontWeight: '800' }]}>
+                    Kỷ lục: {Math.max(settings.longestStreak || 0, settings.streak || 1)} ngày
+                  </Text>
+                </View>
+
+                <View style={styles.weekRow}>
+                  {last7Days.map(d => (
+                    <View
+                      key={d.key}
+                      style={[
+                        styles.dayBubble,
+                        {
+                          borderColor: p.border,
+                          backgroundColor: d.done ? p.butter : p.paper,
+                        },
+                      ]}>
+                      <Text style={{ fontSize: 13 }}>{d.done ? '🔥' : '·'}</Text>
+                      <Text style={{ fontSize: 10, fontWeight: '800', color: '#3d434c' }}>{d.label}</Text>
+                    </View>
+                  ))}
+                </View>
+
+                <View style={[styles.quoteBox, { backgroundColor: p.subtle, borderColor: p.border }]}>
+                  <Text style={[styles.quoteEn, { color: p.ink }]}>“{dailyQuote.en}”</Text>
+                  <Text style={[styles.quoteVi, { color: p.inkMuted }]}>{dailyQuote.vi}</Text>
+                </View>
+              </StickerCard>
+
+              {/* Non-displacing pinned repeat section */}
+              {pinnedToday.length > 0 && (
+                <StickerCard stripeColor={p.blush} borderColor={p.border} cardColor={p.card} shadowColor={p.shadow}>
+                  <Text style={[styles.cardHeading, { color: p.ink }]}>
+                    📌 Từ ghim ôn lại hôm nay ({pinnedToday.length})
+                  </Text>
+                  <Text style={[styles.smallMuted, { color: p.inkMuted, marginTop: 2, marginBottom: 8 }]}>
+                    Giữ cố định trên thanh thông báo — không đẩy từ mới hôm nay ra khỏi lịch.
+                  </Text>
+                  {pinnedToday.map(w => (
+                    <TouchableOpacity
+                      key={w.id}
+                      onPress={() => setActiveWord(w)}
+                      style={[styles.wordRow, { borderColor: p.border, backgroundColor: p.subtle }]}>
+                      <View style={{ flex: 1 }}>
+                        <Text style={[styles.wordTitle, { color: p.ink }]}>
+                          📌 {w.word} <Text style={{ fontWeight: '500', fontSize: 13 }}>{w.ipa}</Text>
+                        </Text>
+                        <Text style={[styles.smallMuted, { color: p.inkMuted }]} numberOfLines={1}>
+                          {w.meaning}
+                        </Text>
+                      </View>
+                      <TouchableOpacity
+                        onPress={async () => {
+                          await updateWordProgress(w.id, { pinnedDate: '', status: 'mastered', missed: false });
+                          await syncPinnedNotifications(todayKey, settings.startHour).catch(() => {});
+                          await refreshCore();
+                        }}
+                        style={[styles.miniBtn, { backgroundColor: p.sage, borderColor: p.border }]}>
+                        <Text style={styles.miniBtnText}>Đã nhớ</Text>
+                      </TouchableOpacity>
+                    </TouchableOpacity>
+                  ))}
                 </StickerCard>
               )}
 
-              <StickerCard stripeColor={p.mint} borderColor={p.border} cardColor={p.card} shadowColor={p.shadow}>
-                <Text style={[styles.cardHeading, { color: p.ink }]}>Tiến độ sổ tay (v6.0)</Text>
-                <Text style={[styles.bigNum, { color: p.ink }]}>{stats.mastered}/{stats.total} từ</Text>
-                <Text style={[styles.subText, { color: p.inkMuted }]}>
-                  {stats.review} ưu tiên P5 · {stats.seen} đã xem hôm nay · Chuỗi {settings.streak} ngày
-                </Text>
-              </StickerCard>
-
-              {roadmapPack?.roadmap?.length ? (
-                <StickerCard stripeColor={p.blush} borderColor={p.border} cardColor={p.card} shadowColor={p.shadow}>
-                  <View style={styles.rowBetween}>
-                    <Text style={[styles.cardHeading, { color: p.ink }]}>{roadmapPack.packName}</Text>
-                    <TouchableOpacity onPress={() => setTab('quiz')}>
-                      <Text style={[styles.linkText, { color: p.ink }]}>Làm đề →</Text>
-                    </TouchableOpacity>
-                  </View>
-                  {roadmapPack.roadmap.slice(0, 3).map(r => (
-                    <View key={r.id} style={[styles.miniBox, { borderColor: p.border, marginTop: 8 }]}>
-                      <Text style={[styles.bodyBold, { color: p.ink }]}>{r.week} · {r.label}</Text>
-                      <Text style={[styles.smallMuted, { color: p.inkMuted }]}>{r.targetWords.join(', ')}</Text>
-                    </View>
-                  ))}
-                </StickerCard>
-              ) : null}
-
-              <Text style={[styles.sectionTitle, { color: p.ink }]}>Hàng chờ thông báo theo 5 bậc (P5 → P1)</Text>
-              {queue.slice(0, 12).map((w, i) => {
-                const hr = settings.startHour + i;
-                const label = hr >= 24 ? '24:00' : `${String(hr).padStart(2, '0')}:00`;
-                return (
-                  <TouchableOpacity key={w.id} onPress={() => setActiveWord(w)} activeOpacity={0.8}>
-                    <StickerCard stripeColor={PRIORITY_META[w.priority].color} borderColor={p.border} cardColor={p.card} shadowColor={p.shadow} style={{ marginBottom: 8 }}>
-                      <View style={styles.rowBetween}>
-                        <Text style={[styles.pillText, { color: '#3d434c', backgroundColor: PRIORITY_META[w.priority].color, borderColor: p.border }]}>
-                          {label} · P{w.priority}
-                        </Text>
-                        <Text style={[styles.smallMuted, { color: p.inkMuted }]}>Band {w.band} · {w.topic}</Text>
-                      </View>
-                      <Text style={[styles.wordTitle, { color: p.ink, marginTop: 6 }]}>{w.word}  <Text style={[styles.smallMuted, { color: p.inkMuted }]}>{w.ipa}</Text></Text>
-                      <Text style={[styles.bodyText, { color: p.ink }]}>{w.meaning}</Text>
-                      <Text style={[styles.smallMuted, { color: p.inkMuted, marginTop: 4 }]} numberOfLines={2}>
-                        Writing: "{w.writingExample}"
-                      </Text>
-                      {w.writingExampleVi ? (
-                        <Text style={[styles.smallMuted, { color: p.inkMuted }]} numberOfLines={2}>
-                          Nghĩa: {w.writingExampleVi}
-                        </Text>
-                      ) : null}
-                    </StickerCard>
+              {/* Today's scheduled deck */}
+              <StickerCard stripeColor={p.accent} borderColor={p.border} cardColor={p.card} shadowColor={p.shadow}>
+                <View style={styles.rowBetween}>
+                  <Text style={[styles.cardHeading, { color: p.ink }]}>
+                    Bộ từ ngày {formatShortDate(todayKey)} ({todayDeck.length})
+                  </Text>
+                  <TouchableOpacity
+                    onPress={() => {
+                      setTab('quiz');
+                      setQuizMode('swipe');
+                    }}
+                    style={[styles.miniBtn, { backgroundColor: p.butter, borderColor: p.border }]}>
+                    <Text style={styles.miniBtnText}>Quẹt thẻ ngay →</Text>
                   </TouchableOpacity>
-                );
-              })}
+                </View>
+
+                {todayDeck.map(w => (
+                  <TouchableOpacity
+                    key={w.id}
+                    onPress={() => setActiveWord(w)}
+                    style={[styles.wordRow, { borderColor: p.border, backgroundColor: p.paper }]}>
+                    <View style={{ flex: 1 }}>
+                      <Text style={[styles.wordTitle, { color: p.ink }]}>
+                        {w.word} <Text style={{ fontWeight: '500', fontSize: 12 }}>{w.ipa}</Text>
+                      </Text>
+                      <Text style={[styles.smallMuted, { color: p.inkMuted }]} numberOfLines={1}>
+                        {w.meaning}
+                      </Text>
+                    </View>
+                    <Text style={[styles.tagPill, { backgroundColor: p.mint, borderColor: p.border }]}>
+                      B{w.band}
+                    </Text>
+                  </TouchableOpacity>
+                ))}
+              </StickerCard>
             </ScrollView>
           )}
 
-          {/* TAB 2: KHO TỪ (UNLIMITED SQLITE + FLATLIST + DUAL FILTER) */}
+          {/* TAB: KHO TỪ */}
           {tab === 'library' && (
-            <View style={{ flex: 1, paddingHorizontal: 14, paddingTop: 10 }}>
-              <Text style={[styles.heroTitle, { color: p.ink }]}>Kho từ ({stats.total})</Text>
+            <View style={{ flex: 1, paddingHorizontal: 14, paddingTop: 12 }}>
               <TextInput
                 value={search}
                 onChangeText={setSearch}
-                placeholder="Tìm từ, nghĩa, chủ đề hoặc nhóm nguồn..."
+                placeholder="Tìm từ, nghĩa, chủ đề, nguồn..."
                 placeholderTextColor={p.inkMuted}
-                style={[styles.input, { borderColor: p.border, backgroundColor: p.card, color: p.ink, marginTop: 8 }]}
+                style={[styles.input, { color: p.ink, backgroundColor: p.card, borderColor: p.border }]}
               />
 
-              {/* Stage filter */}
-              <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ maxHeight: 40, marginTop: 8 }}>
-                {[0, 1, 2, 3, 4].map(st => (
+              <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.chipBar} contentContainerStyle={styles.chipBarContent}>
+                {sources.map(srcName => (
                   <TouchableOpacity
-                    key={st}
-                    onPress={() => setFilterStage(st)}
-                    style={[styles.chip, { borderColor: p.border, backgroundColor: filterStage === st ? p.butter : p.card }]}>
-                    <Text style={[styles.chipText, { color: filterStage === st ? '#3d434c' : p.ink }]}>
-                      {st === 0 ? 'Mọi GĐ' : `GĐ ${st}`}
+                    key={srcName}
+                    onPress={() => setFilterSource(srcName)}
+                    style={[
+                      styles.chip,
+                      {
+                        borderColor: p.border,
+                        backgroundColor: filterSource === srcName ? p.butter : p.card,
+                      },
+                    ]}>
+                    <Text style={[styles.chipText, { color: filterSource === srcName ? '#3d434c' : p.ink }]}>
+                      {srcName}
                     </Text>
                   </TouchableOpacity>
                 ))}
               </ScrollView>
 
-              {/* Dual Filter: Source Group */}
-              <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ maxHeight: 40, marginTop: 4 }}>
-                {sources.map(src => (
-                  <TouchableOpacity
-                    key={src}
-                    onPress={() => setFilterSource(src)}
-                    style={[styles.chip, { borderColor: p.border, backgroundColor: filterSource === src ? p.mint : p.card }]}>
-                    <Text style={[styles.chipText, { color: filterSource === src ? '#3d434c' : p.ink }]}>{src}</Text>
-                  </TouchableOpacity>
-                ))}
-              </ScrollView>
-
-              {/* Dual Filter: Topic */}
-              <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ maxHeight: 40, marginTop: 4, marginBottom: 8 }}>
+              <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.chipBar} contentContainerStyle={styles.chipBarContent}>
                 {topics.map(tp => (
                   <TouchableOpacity
                     key={tp}
                     onPress={() => setFilterTopic(tp)}
-                    style={[styles.chip, { borderColor: p.border, backgroundColor: filterTopic === tp ? p.sage : p.card }]}>
-                    <Text style={[styles.chipText, { color: filterTopic === tp ? '#3d434c' : p.ink }]}>{tp}</Text>
+                    style={[
+                      styles.chip,
+                      {
+                        borderColor: p.border,
+                        backgroundColor: filterTopic === tp ? p.accent : p.card,
+                      },
+                    ]}>
+                    <Text style={[styles.chipText, { color: filterTopic === tp ? '#3d434c' : p.ink }]}>
+                      {tp}
+                    </Text>
                   </TouchableOpacity>
                 ))}
               </ScrollView>
@@ -405,217 +529,259 @@ export default function App() {
               <FlatList
                 data={libWords}
                 keyExtractor={item => item.id}
-                onEndReached={() => { if (libHasMore) refreshLibrary(false); }}
+                contentContainerStyle={{ paddingVertical: 10 }}
+                onEndReached={() => {
+                  if (libHasMore) refreshLibrary(false);
+                }}
                 onEndReachedThreshold={0.4}
                 renderItem={({ item }) => (
-                  <TouchableOpacity onPress={() => setActiveWord(item)} activeOpacity={0.8}>
-                    <StickerCard stripeColor={PRIORITY_META[item.priority].color} borderColor={p.border} cardColor={p.card} shadowColor={p.shadow} style={{ marginBottom: 8 }}>
-                      <View style={styles.rowBetween}>
-                        <Text style={[styles.wordTitle, { color: p.ink }]}>{item.word}</Text>
-                        <Text style={[styles.smallMuted, { color: p.inkMuted }]}>B{item.band} · P{item.priority}</Text>
-                      </View>
-                      <Text style={[styles.bodyText, { color: p.ink }]}>{item.meaning}</Text>
-                      <Text style={[styles.smallMuted, { color: p.inkMuted, marginTop: 4 }]}>
-                        GĐ {item.stage} · {item.topic} · {item.source}
+                  <TouchableOpacity
+                    onPress={() => setActiveWord(item)}
+                    style={[styles.libCard, { backgroundColor: p.card, borderColor: p.border }]}>
+                    <View style={styles.rowBetween}>
+                      <Text style={[styles.wordTitle, { color: p.ink }]}>
+                        {item.pinnedDate === todayKey ? '📌 ' : ''}
+                        {item.word}
                       </Text>
-                    </StickerCard>
+                      <Text style={[styles.smallMuted, { color: p.inkMuted, fontWeight: '700' }]}>
+                        {item.scheduledDate ? formatShortDate(item.scheduledDate) : 'Chưa xếp ngày'} · B{item.band}
+                      </Text>
+                    </View>
+                    <Text style={[styles.smallMuted, { color: p.inkMuted, marginTop: 2 }]} numberOfLines={2}>
+                      {item.meaning}
+                    </Text>
+                    <Text style={[styles.tinyMeta, { color: p.inkMuted, marginTop: 4 }]}>
+                      Giai đoạn {item.stage} · {item.topic} · {item.source}
+                    </Text>
                   </TouchableOpacity>
                 )}
               />
             </View>
           )}
 
-          {/* TAB 3: NHẬP TỪ & GÓI CẬP NHẬT */}
+          {/* TAB: NHẬP TỪ (UPLOAD FILE NOTE) */}
           {tab === 'import' && (
             <ScrollView contentContainerStyle={styles.scrollPad}>
-              <Text style={[styles.heroTitle, { color: p.ink }]}>Nhập & cập nhật gói</Text>
-              <Text style={[styles.subText, { color: p.inkMuted, marginBottom: 10 }]}>
-                Dán JSON từ workflow Gemini `ielts-vocab-extractor` hoặc nạp file `.json` — lưu không giới hạn vào SQLite và giữ nguyên tiến độ cũ.
-              </Text>
-              <StickerCard stripeColor={p.butter} borderColor={p.border} cardColor={p.card} shadowColor={p.shadow}>
-                <Text style={[styles.bodyBold, { color: p.ink, marginBottom: 6 }]}>Nhãn nguồn/thư mục mới (source)</Text>
+              <Text style={[styles.heroTitle, { color: p.ink }]}>Tải file note</Text>
+
+              <StickerCard stripeColor={p.mint} borderColor={p.border} cardColor={p.card} shadowColor={p.shadow}>
+                <Text style={[styles.cardHeading, { color: p.ink }]}>Nhập từ vựng & lịch học theo ngày</Text>
+                <Text style={[styles.smallMuted, { color: p.inkMuted, marginTop: 6, lineHeight: 19 }]}>
+                  Chọn trực tiếp file <Text style={{ fontWeight: '800' }}>.json, .txt hoặc .md</Text> xuất từ Gemini/Claude hoặc ứng dụng Ghi chú — không còn giới hạn sao chép trên điện thoại. App tự động sửa dấu phẩy thừa và khung markdown.
+                </Text>
+
                 <TextInput
                   value={sourceTag}
                   onChangeText={setSourceTag}
-                  style={[styles.input, { borderColor: p.border, backgroundColor: p.paper, color: p.ink, marginBottom: 10 }]}
-                />
-                <TextInput
-                  value={jsonInput}
-                  onChangeText={setJsonInput}
-                  multiline
-                  numberOfLines={8}
-                  placeholder='[{"word":"pragmatic","ipa":"/præɡˈmæt.ɪk/","band":8.0,"topic":"Society","source":"Tuần 1","priority":4,"meaning":"Thực tế","writingExample":"...","writingExampleVi":"..."}]'
+                  placeholder="Nhãn nguồn tùy chọn (vd: Writing Task 2 PDF)"
                   placeholderTextColor={p.inkMuted}
-                  style={[styles.input, { borderColor: p.border, backgroundColor: p.paper, color: p.ink, minHeight: 150, textAlignVertical: 'top' }]}
+                  style={[styles.input, { color: p.ink, backgroundColor: p.paper, borderColor: p.border, marginTop: 12 }]}
                 />
-                <TouchableOpacity onPress={handleImportJson} style={[styles.btn, { backgroundColor: p.sage, borderColor: p.border, marginTop: 10 }]}>
-                  <Text style={styles.btnText}>Thêm JSON vào SQLite</Text>
+
+                <TouchableOpacity
+                  onPress={() => handlePickNoteFile('vocab')}
+                  style={[styles.bigBtn, { backgroundColor: p.sage, borderColor: p.border, marginTop: 12 }]}>
+                  <Text style={styles.bigBtnText}>📂 Tải file note từ vựng (.json / .txt / .md)</Text>
                 </TouchableOpacity>
-                <TouchableOpacity onPress={() => handlePickJsonFile('pack')} style={[styles.btn, { backgroundColor: p.mint, borderColor: p.border, marginTop: 8 }]}>
-                  <Text style={styles.btnText}>Chọn file gói cập nhật .json</Text>
+
+                <TouchableOpacity
+                  onPress={() => handlePickNoteFile('quiz')}
+                  style={[styles.bigBtn, { backgroundColor: p.butter, borderColor: p.border, marginTop: 10 }]}>
+                  <Text style={styles.bigBtnText}>📝 Tải file lộ trình & đề kiểm tra</Text>
                 </TouchableOpacity>
+              </StickerCard>
+
+              <StickerCard stripeColor={p.blush} borderColor={p.border} cardColor={p.card} shadowColor={p.shadow}>
+                <Text style={[styles.cardHeading, { color: p.ink }]}>Lịch học hiện hành (không còn 5 bậc P)</Text>
+                <Text style={[styles.smallMuted, { color: p.inkMuted, marginTop: 6, lineHeight: 19 }]}>
+                  Mỗi ngày app tự bắn thông báo đúng bộ từ xếp cho ngày đó (`07:00–24:00`). Cuối ngày bạn vào tab <Text style={{ fontWeight: '800' }}>Kiểm tra → Quẹt thẻ</Text>: từ nào quẹt trái sẽ thành <Text style={{ fontWeight: '800' }}>thông báo ghim cố định</Text> vào ngày mai mà <Text style={{ fontWeight: '800' }}>không đẩy từ mới</Text> của ngày mai ra khỏi lịch trình.
+                </Text>
               </StickerCard>
             </ScrollView>
           )}
 
-          {/* TAB 4: KIỂM TRA CUỐI NGÀY */}
+          {/* TAB: KIỂM TRA (TINDER SWIPE + QUIZ) */}
           {tab === 'quiz' && (
             <ScrollView contentContainerStyle={styles.scrollPad}>
               <View style={styles.rowBetween}>
-                <Text style={[styles.heroTitle, { color: p.ink }]}>Kiểm tra tối</Text>
-                <TouchableOpacity onPress={() => setShowQuizImporter(v => !v)} style={[styles.chip, { borderColor: p.border, backgroundColor: p.butter }]}>
-                  <Text style={styles.chipText}>{showQuizImporter ? 'Ẩn ô dán' : 'Nạp đề JSON'}</Text>
+                <Text style={[styles.heroTitle, { color: p.ink }]}>Ôn & Kiểm tra</Text>
+                <TouchableOpacity
+                  onPress={() => handlePickNoteFile('quiz')}
+                  style={[styles.miniBtn, { backgroundColor: p.butter, borderColor: p.border }]}>
+                  <Text style={styles.miniBtnText}>📂 Tải file đề</Text>
                 </TouchableOpacity>
               </View>
-              <Text style={[styles.subText, { color: p.inkMuted, marginBottom: 8 }]}>
-                Điểm: {quizScore} · {roadmapPack?.packName}
-              </Text>
 
-              {showQuizImporter && (
-                <StickerCard stripeColor={p.butter} borderColor={p.border} cardColor={p.card} shadowColor={p.shadow}>
-                  <TextInput
-                    value={quizJsonText}
-                    onChangeText={setQuizJsonText}
-                    multiline
-                    placeholder="Dán JSON từ workflow ielts-quiz-roadmap-builder..."
-                    placeholderTextColor={p.inkMuted}
-                    style={[styles.input, { borderColor: p.border, backgroundColor: p.paper, color: p.ink, minHeight: 120, textAlignVertical: 'top' }]}
-                  />
-                  <TouchableOpacity onPress={handleApplyQuizJson} style={[styles.btn, { backgroundColor: p.sage, borderColor: p.border, marginTop: 8 }]}>
-                    <Text style={styles.btnText}>Áp dụng đề & lộ trình</Text>
-                  </TouchableOpacity>
-                  <TouchableOpacity onPress={() => handlePickJsonFile('quiz')} style={[styles.btn, { backgroundColor: p.mint, borderColor: p.border, marginTop: 8 }]}>
-                    <Text style={styles.btnText}>Tải file đề .json</Text>
-                  </TouchableOpacity>
-                </StickerCard>
-              )}
-
-              <View style={{ flexDirection: 'row', gap: 6, marginBottom: 10 }}>
-                {(['mcq', 'cloze', 'passage'] as const).map(m => (
+              <ScrollView horizontal showsHorizontalScrollIndicator={false} style={[styles.chipBar, { marginBottom: 10 }]} contentContainerStyle={styles.chipBarContent}>
+                {[
+                  ['swipe', 'Quẹt thẻ tối'],
+                  ['mcq', `Trắc nghiệm (${mcqList.length})`],
+                  ['cloze', `Đục lỗ (${clozeList.length})`],
+                  ['passage', 'Đọc hiểu'],
+                ].map(([k, lbl]) => (
                   <TouchableOpacity
-                    key={m}
-                    onPress={() => { setQuizMode(m); setQuizAnswered(false); setClozeResult(null); setPassageChecked(false); }}
-                    style={[styles.btn, { flex: 1, paddingVertical: 8, backgroundColor: quizMode === m ? p.butter : p.card, borderColor: p.border }]}>
-                    <Text style={styles.btnText}>{m === 'mcq' ? 'Trắc nghiệm' : m === 'cloze' ? 'Điền đục lỗ' : 'Đọc hiểu'}</Text>
+                    key={k}
+                    onPress={() => setQuizMode(k as any)}
+                    style={[
+                      styles.chip,
+                      {
+                        borderColor: p.border,
+                        backgroundColor: quizMode === k ? p.accent : p.card,
+                      },
+                    ]}>
+                    <Text style={[styles.chipText, { color: quizMode === k ? '#3d434c' : p.ink }]}>
+                      {lbl}
+                    </Text>
                   </TouchableOpacity>
                 ))}
-              </View>
+              </ScrollView>
 
-              {quizMode === 'mcq' && roadmapPack?.quizzes?.mcq?.length ? (() => {
-                const q = roadmapPack.quizzes.mcq[quizIndex % roadmapPack.quizzes.mcq.length];
+              {quizMode === 'swipe' && (
+                <TinderSwipeDeck
+                  words={todayDeck}
+                  palette={p}
+                  onSpeak={speak}
+                  onSwipeDecision={handleSwipeDecision}
+                />
+              )}
+
+              {quizMode === 'mcq' && mcqList.length > 0 && (() => {
+                const q = mcqList[mcqIdx % mcqList.length];
                 return (
-                  <StickerCard stripeColor={p.mint} borderColor={p.border} cardColor={p.card} shadowColor={p.shadow}>
-                    <Text style={[styles.wordTitle, { color: p.ink, textAlign: 'center' }]}>{q.word}</Text>
-                    <Text style={[styles.bodyBold, { color: p.ink, marginVertical: 10 }]}>{q.prompt}</Text>
+                  <StickerCard stripeColor={p.butter} borderColor={p.border} cardColor={p.card} shadowColor={p.shadow}>
+                    <Text style={[styles.smallMuted, { color: p.inkMuted, fontWeight: '700' }]}>
+                      Câu {(mcqIdx % mcqList.length) + 1}/{mcqList.length} · Band {q.band || 7.0}
+                    </Text>
+                    <Text style={[styles.cardHeading, { color: p.ink, marginTop: 6 }]}>{q.prompt}</Text>
                     {q.options.map((opt, oi) => {
-                      const bg = !quizAnswered ? p.card : oi === q.correct ? p.sage : oi === quizSelected ? p.blush : p.card;
+                      const picked = mcqPicked === oi;
+                      const isCorrect = oi === q.correct;
+                      const bg =
+                        mcqPicked === null
+                          ? p.paper
+                          : isCorrect
+                            ? p.sage
+                            : picked
+                              ? p.blush
+                              : p.paper;
                       return (
                         <TouchableOpacity
                           key={oi}
-                          disabled={quizAnswered}
-                          onPress={async () => {
-                            setQuizSelected(oi);
-                            setQuizAnswered(true);
-                            if (oi === q.correct) {
-                              setQuizScore(s => s + 15);
-                            } else {
-                              const target = queue.find(w => w.word.toLowerCase() === q.word.toLowerCase());
-                              if (target) await updateWordProgress(target.id, { priority: 5, status: 'review', missed: true });
-                              await refreshCore();
-                            }
-                          }}
-                          style={[styles.optBtn, { borderColor: p.border, backgroundColor: bg }]}>
-                          <Text style={{ color: quizAnswered && (oi === q.correct || oi === quizSelected) ? '#3d434c' : p.ink, fontWeight: '700', fontSize: 13 }}>
-                            {String.fromCharCode(65 + oi)}. {opt}
-                          </Text>
+                          onPress={() => setMcqPicked(oi)}
+                          style={[styles.optBtn, { backgroundColor: bg, borderColor: p.border }]}>
+                          <Text style={{ color: '#3d434c', fontWeight: '700', fontSize: 13 }}>{opt}</Text>
                         </TouchableOpacity>
                       );
                     })}
-                    {quizAnswered && (
-                      <>
-                        <Text style={[styles.smallMuted, { color: p.inkMuted, marginTop: 8 }]}>Giải thích: {q.explanation}</Text>
-                        <TouchableOpacity onPress={() => { setQuizIndex(i => i + 1); setQuizAnswered(false); setQuizSelected(null); }} style={[styles.btn, { backgroundColor: p.butter, borderColor: p.border, marginTop: 10 }]}>
+                    {mcqPicked !== null && (
+                      <View style={{ marginTop: 10 }}>
+                        {!!q.explanation && (
+                          <Text style={[styles.smallMuted, { color: p.inkMuted, lineHeight: 19 }]}>
+                            💡 {q.explanation}
+                          </Text>
+                        )}
+                        <TouchableOpacity
+                          onPress={() => {
+                            setMcqIdx(i => i + 1);
+                            setMcqPicked(null);
+                          }}
+                          style={[styles.btn, { backgroundColor: p.mint, borderColor: p.border, marginTop: 10 }]}>
                           <Text style={styles.btnText}>Câu tiếp theo →</Text>
                         </TouchableOpacity>
-                      </>
+                      </View>
                     )}
                   </StickerCard>
                 );
-              })() : null}
+              })()}
 
-              {quizMode === 'cloze' && roadmapPack?.quizzes?.cloze?.length ? (() => {
-                const c = roadmapPack.quizzes.cloze[quizIndex % roadmapPack.quizzes.cloze.length];
+              {quizMode === 'cloze' && clozeList.length > 0 && (() => {
+                const c = clozeList[clozeIdx % clozeList.length];
                 return (
-                  <StickerCard stripeColor={p.butter} borderColor={p.border} cardColor={p.card} shadowColor={p.shadow}>
-                    <Text style={[styles.bodyBold, { color: p.ink }]}>Nghĩa: {c.meaning}</Text>
-                    <Text style={[styles.bodyText, { color: p.ink, marginVertical: 10 }]}>"{c.sentence}"</Text>
-                    <Text style={[styles.smallMuted, { color: p.inkMuted, marginBottom: 6 }]}>Gợi ý: {c.hint}</Text>
+                  <StickerCard stripeColor={p.mint} borderColor={p.border} cardColor={p.card} shadowColor={p.shadow}>
+                    <Text style={[styles.smallMuted, { color: p.inkMuted, fontWeight: '700' }]}>
+                      Điền từ {(clozeIdx % clozeList.length) + 1}/{clozeList.length} · Gợi ý: {c.hint || c.pos}
+                    </Text>
+                    <Text style={[styles.cardHeading, { color: p.ink, marginTop: 6 }]}>{c.sentence}</Text>
+                    <Text style={[styles.smallMuted, { color: p.inkMuted, marginTop: 6 }]}>Nghĩa: {c.meaning}</Text>
                     <TextInput
                       value={clozeInput}
                       onChangeText={setClozeInput}
-                      placeholder="Gõ từ tiếng Anh còn thiếu..."
+                      placeholder="Nhập từ tiếng Anh..."
                       placeholderTextColor={p.inkMuted}
-                      style={[styles.input, { borderColor: p.border, backgroundColor: p.paper, color: p.ink }]}
+                      autoCapitalize="none"
+                      style={[styles.input, { color: p.ink, backgroundColor: p.paper, borderColor: p.border, marginTop: 10 }]}
                     />
-                    {clozeResult && (
-                      <Text style={[styles.bodyBold, { color: clozeResult.ok ? '#2f6f3e' : '#a12f2f', marginTop: 8 }]}>{clozeResult.msg}</Text>
-                    )}
                     <View style={{ flexDirection: 'row', gap: 8, marginTop: 10 }}>
                       <TouchableOpacity
-                        onPress={() => {
-                          const ok = clozeInput.trim().toLowerCase() === c.word.toLowerCase();
-                          setClozeResult({ ok, msg: ok ? `Đúng! ${c.explanation || ''}` : `Sai rồi — đáp án là "${c.word}". ${c.explanation || ''}` });
-                          if (ok) setQuizScore(s => s + 15);
-                        }}
+                        onPress={() => setClozeResult(clozeInput.trim().toLowerCase() === c.word.trim().toLowerCase())}
                         style={[styles.btn, { flex: 1, backgroundColor: p.sage, borderColor: p.border }]}>
-                        <Text style={styles.btnText}>Chấm đáp án</Text>
+                        <Text style={styles.btnText}>Kiểm tra</Text>
                       </TouchableOpacity>
                       <TouchableOpacity
-                        onPress={() => { setQuizIndex(i => i + 1); setClozeInput(''); setClozeResult(null); }}
-                        style={[styles.btn, { paddingHorizontal: 16, backgroundColor: p.card, borderColor: p.border }]}>
-                        <Text style={[styles.btnText, { color: p.ink }]}>Tiếp</Text>
+                        onPress={() => {
+                          setClozeIdx(i => i + 1);
+                          setClozeInput('');
+                          setClozeResult(null);
+                        }}
+                        style={[styles.btn, { flex: 1, backgroundColor: p.butter, borderColor: p.border }]}>
+                        <Text style={styles.btnText}>Câu tiếp →</Text>
                       </TouchableOpacity>
                     </View>
+                    {clozeResult !== null && (
+                      <Text style={[styles.smallMuted, { color: p.ink, marginTop: 10, fontWeight: '700' }]}>
+                        {clozeResult ? `✅ Chính xác: ${c.word}` : `❌ Đáp án đúng: ${c.word}`}
+                        {c.explanation ? `\n💡 ${c.explanation}` : ''}
+                      </Text>
+                    )}
                   </StickerCard>
                 );
-              })() : null}
+              })()}
 
-              {quizMode === 'passage' && roadmapPack?.quizzes?.passage ? (
-                <StickerCard stripeColor={p.blush} borderColor={p.border} cardColor={p.card} shadowColor={p.shadow}>
-                  <Text style={[styles.cardHeading, { color: p.ink }]}>{roadmapPack.quizzes.passage.title}</Text>
-                  <Text style={[styles.bodyText, { color: p.ink, lineHeight: 22, marginVertical: 10 }]}>{roadmapPack.quizzes.passage.text}</Text>
-                  {roadmapPack.quizzes.passage.questions.map((pq, qi) => (
-                    <View key={qi} style={{ marginTop: 10 }}>
-                      <Text style={[styles.bodyBold, { color: p.ink, marginBottom: 6 }]}>Câu {qi + 1}: {pq.prompt}</Text>
+              {quizMode === 'passage' && passage && (
+                <StickerCard stripeColor={p.sage} borderColor={p.border} cardColor={p.card} shadowColor={p.shadow}>
+                  <Text style={[styles.cardHeading, { color: p.ink }]}>{passage.title}</Text>
+                  <Text style={[styles.smallMuted, { color: p.ink, marginTop: 8, lineHeight: 21 }]}>
+                    {passage.text}
+                  </Text>
+                  {passage.questions.map((pq, qi) => (
+                    <View key={qi} style={{ marginTop: 14 }}>
+                      <Text style={{ color: p.ink, fontWeight: '800', fontSize: 13 }}>
+                        {qi + 1}. {pq.prompt}
+                      </Text>
                       {pq.options.map((opt, oi) => {
-                        const sel = passageAnswers[qi] === oi;
-                        const bg = passageChecked ? (oi === pq.correct ? p.sage : sel ? p.blush : p.card) : (sel ? p.mint : p.card);
+                        const ans = passageAnswers[qi];
+                        const bg =
+                          ans === undefined
+                            ? p.paper
+                            : oi === pq.correct
+                              ? p.sage
+                              : ans === oi
+                                ? p.blush
+                                : p.paper;
                         return (
-                          <TouchableOpacity key={oi} onPress={() => !passageChecked && setPassageAnswers(prev => ({ ...prev, [qi]: oi }))} style={[styles.optBtn, { borderColor: p.border, backgroundColor: bg }]}>
-                            <Text style={{ color: sel || (passageChecked && oi === pq.correct) ? '#3d434c' : p.ink, fontSize: 12, fontWeight: '700' }}>
-                              {String.fromCharCode(65 + oi)}. {opt}
-                            </Text>
+                          <TouchableOpacity
+                            key={oi}
+                            onPress={() => setPassageAnswers(prev => ({ ...prev, [qi]: oi }))}
+                            style={[styles.optBtn, { backgroundColor: bg, borderColor: p.border }]}>
+                            <Text style={{ color: '#3d434c', fontSize: 13, fontWeight: '600' }}>{opt}</Text>
                           </TouchableOpacity>
                         );
                       })}
                     </View>
                   ))}
-                  <TouchableOpacity onPress={() => setPassageChecked(true)} style={[styles.btn, { backgroundColor: p.butter, borderColor: p.border, marginTop: 10 }]}>
-                    <Text style={styles.btnText}>Chấm điểm đọc hiểu</Text>
-                  </TouchableOpacity>
                 </StickerCard>
-              ) : null}
+              )}
             </ScrollView>
           )}
 
-          {/* TAB 5: CÀI ĐẶT, SAO LƯU & ĐỒNG BỘ PC <-> PHONE */}
+          {/* TAB: CÀI ĐẶT */}
           {tab === 'settings' && (
             <ScrollView contentContainerStyle={styles.scrollPad}>
               <Text style={[styles.heroTitle, { color: p.ink }]}>Cài đặt</Text>
 
               <StickerCard stripeColor={p.accent} borderColor={p.border} cardColor={p.card} shadowColor={p.shadow}>
                 <View style={styles.rowBetween}>
-                  <Text style={[styles.cardHeading, { color: p.ink }]}>Màu pastel & Giao diện</Text>
+                  <Text style={[styles.cardHeading, { color: p.ink }]}>Màu pastel & Giao diện tối</Text>
                   <Switch value={settings.darkMode} onValueChange={v => applySettings({ darkMode: v })} />
                 </View>
                 <View style={{ flexDirection: 'row', gap: 8, marginTop: 10 }}>
@@ -623,7 +789,15 @@ export default function App() {
                     <TouchableOpacity
                       key={tid}
                       onPress={() => applySettings({ themeId: tid })}
-                      style={[styles.btn, { flex: 1, backgroundColor: PASTEL_THEMES[tid].color, borderColor: p.border, opacity: settings.themeId === tid ? 1 : 0.65 }]}>
+                      style={[
+                        styles.btn,
+                        {
+                          flex: 1,
+                          backgroundColor: PASTEL_THEMES[tid].color,
+                          borderColor: p.border,
+                          opacity: settings.themeId === tid ? 1 : 0.65,
+                        },
+                      ]}>
                       <Text style={styles.btnText}>{PASTEL_THEMES[tid].name}</Text>
                     </TouchableOpacity>
                   ))}
@@ -632,11 +806,13 @@ export default function App() {
 
               <StickerCard stripeColor={p.sage} borderColor={p.border} cardColor={p.card} shadowColor={p.shadow}>
                 <View style={styles.rowBetween}>
-                  <Text style={[styles.cardHeading, { color: p.ink }]}>Tự động báo đúng giờ ({settings.startHour}–{settings.endHour}h)</Text>
+                  <Text style={[styles.cardHeading, { color: p.ink }]}>
+                    Tự động báo đúng giờ ({settings.startHour}–{settings.endHour}h)
+                  </Text>
                   <Switch value={settings.autoNotify} onValueChange={v => applySettings({ autoNotify: v })} />
                 </View>
                 <Text style={[styles.smallMuted, { color: p.inkMuted, marginTop: 6 }]}>
-                  Dùng local notifications của {Platform.OS === 'ios' ? 'iOS' : 'Android'} — tự nổ đúng giờ cả khi khóa màn hình.
+                  Mỗi giờ nổ đúng bộ từ xếp cho ngày hôm nay. Từ quẹt trái sẽ ghim cố định ở kênh riêng ngày mai.
                 </Text>
                 <TouchableOpacity
                   onPress={async () => {
@@ -650,7 +826,10 @@ export default function App() {
                   <TouchableOpacity
                     onPress={async () => {
                       await rescheduleAllNotifications(settings).catch(() => {});
-                      Alert.alert('Đã cập nhật Widget', 'Theme pastel và danh sách từ vựng theo giờ đã được đẩy ra Widget màn hình chính!');
+                      Alert.alert(
+                        'Đã cập nhật Widget',
+                        'Theme pastel, lịch hôm nay và từ ghim đã được đồng bộ ra Widget màn hình chính!'
+                      );
                     }}
                     style={[styles.btn, { backgroundColor: p.butter, borderColor: p.border, marginTop: 8 }]}>
                     <Text style={styles.btnText}>Đồng bộ Widget màn hình chính</Text>
@@ -664,51 +843,38 @@ export default function App() {
                   <TouchableOpacity onPress={handleExportBackup} style={[styles.btn, { flex: 1, backgroundColor: p.butter, borderColor: p.border }]}>
                     <Text style={styles.btnText}>Xuất sao lưu</Text>
                   </TouchableOpacity>
-                  <TouchableOpacity onPress={() => handlePickJsonFile('backup')} style={[styles.btn, { flex: 1, backgroundColor: p.card, borderColor: p.border }]}>
+                  <TouchableOpacity onPress={() => handlePickNoteFile('backup')} style={[styles.btn, { flex: 1, backgroundColor: p.card, borderColor: p.border }]}>
                     <Text style={[styles.btnText, { color: p.ink }]}>Khôi phục file</Text>
                   </TouchableOpacity>
                 </View>
-                <TouchableOpacity onPress={() => handlePickJsonFile('pack')} style={[styles.btn, { backgroundColor: p.sage, borderColor: p.border, marginTop: 8 }]}>
-                  <Text style={styles.btnText}>Nạp gói cập nhật từ vựng .json</Text>
+                <TouchableOpacity onPress={() => handlePickNoteFile('vocab')} style={[styles.btn, { backgroundColor: p.sage, borderColor: p.border, marginTop: 8 }]}>
+                  <Text style={styles.btnText}>Tải gói note từ vựng (.json / .txt / .md)</Text>
                 </TouchableOpacity>
               </StickerCard>
 
-              <StickerCard stripeColor={p.butter} borderColor={p.border} cardColor={p.card} shadowColor={p.shadow}>
-                <Text style={[styles.cardHeading, { color: p.ink }]}>Đồng bộ PC ↔ Điện thoại (Cloud)</Text>
+              <StickerCard stripeColor={p.blush} borderColor={p.border} cardColor={p.card} shadowColor={p.shadow}>
+                <Text style={[styles.cardHeading, { color: p.ink }]}>Đồng bộ Cloud (Tùy chọn)</Text>
                 <TextInput
                   value={settings.syncUrl}
                   onChangeText={v => applySettings({ syncUrl: v })}
-                  placeholder="Sync URL (Supabase / REST endpoint)"
+                  placeholder="Supabase / REST Sync URL"
                   placeholderTextColor={p.inkMuted}
-                  style={[styles.input, { borderColor: p.border, backgroundColor: p.paper, color: p.ink, marginTop: 8 }]}
+                  style={[styles.input, { color: p.ink, backgroundColor: p.paper, borderColor: p.border, marginTop: 8 }]}
                 />
                 <TextInput
                   value={settings.syncKey}
                   onChangeText={v => applySettings({ syncKey: v })}
-                  placeholder="API Key / Bearer Token (tùy chọn)"
+                  placeholder="API Key"
                   placeholderTextColor={p.inkMuted}
                   secureTextEntry
-                  style={[styles.input, { borderColor: p.border, backgroundColor: p.paper, color: p.ink, marginTop: 8 }]}
+                  style={[styles.input, { color: p.ink, backgroundColor: p.paper, borderColor: p.border, marginTop: 8 }]}
                 />
-                <View style={{ flexDirection: 'row', gap: 8, marginTop: 8 }}>
-                  <TouchableOpacity
-                    onPress={async () => {
-                      try { Alert.alert('Thành công', await pushSyncSnapshot(settings)); }
-                      catch (e: any) { Alert.alert('Lỗi', e.message); }
-                    }}
-                    style={[styles.btn, { flex: 1, backgroundColor: p.mint, borderColor: p.border }]}>
+                <View style={{ flexDirection: 'row', gap: 8, marginTop: 10 }}>
+                  <TouchableOpacity disabled={syncBusy} onPress={handlePushSync} style={[styles.btn, { flex: 1, backgroundColor: p.mint, borderColor: p.border }]}>
                     <Text style={styles.btnText}>Đẩy lên Cloud</Text>
                   </TouchableOpacity>
-                  <TouchableOpacity
-                    onPress={async () => {
-                      try {
-                        Alert.alert('Thành công', await pullSyncSnapshot(settings));
-                        await refreshCore();
-                        await refreshLibrary(true);
-                      } catch (e: any) { Alert.alert('Lỗi', e.message); }
-                    }}
-                    style={[styles.btn, { flex: 1, backgroundColor: p.sage, borderColor: p.border }]}>
-                    <Text style={styles.btnText}>Kéo về máy</Text>
+                  <TouchableOpacity disabled={syncBusy} onPress={handlePullSync} style={[styles.btn, { flex: 1, backgroundColor: p.card, borderColor: p.border }]}>
+                    <Text style={[styles.btnText, { color: p.ink }]}>Tải về máy</Text>
                   </TouchableOpacity>
                 </View>
               </StickerCard>
@@ -717,74 +883,101 @@ export default function App() {
         </View>
 
         {/* Bottom Navigation */}
-        <View style={[styles.tabBar, { backgroundColor: p.card, borderTopColor: p.border }]}>
-          {([
+        <View style={[styles.nav, { backgroundColor: p.card, borderTopColor: p.border }]}>
+          {[
             ['today', 'Hôm nay'],
             ['library', 'Kho từ'],
             ['import', 'Nhập từ'],
             ['quiz', 'Kiểm tra'],
             ['settings', 'Cài đặt'],
-          ] as [TabKey, string][]).map(([k, lbl]) => (
+          ].map(([k, lbl]) => (
             <TouchableOpacity
               key={k}
-              onPress={() => setTab(k)}
-              style={[styles.tabItem, { backgroundColor: tab === k ? p.accent : 'transparent', borderColor: tab === k ? p.border : 'transparent' }]}>
-              <Text style={[styles.tabText, { color: tab === k ? '#3d434c' : p.inkMuted }]}>{lbl}</Text>
+              onPress={() => setTab(k as TabKey)}
+              style={[
+                styles.navItem,
+                tab === k && { backgroundColor: p.accent, borderColor: p.border, borderWidth: 1.5 },
+              ]}>
+              <Text style={[styles.navText, { color: tab === k ? '#3d434c' : p.inkMuted }]}>{lbl}</Text>
             </TouchableOpacity>
           ))}
         </View>
 
-        {/* Word Detail Modal with 5-Tier Priority Picker */}
+        {/* Word Detail Modal (Pastel Flashcard — NO P1-P5!) */}
         <Modal visible={!!activeWord} transparent animationType="slide" onRequestClose={() => setActiveWord(null)}>
-          <View style={styles.modalBackdrop}>
-            <View style={[styles.modalCard, { backgroundColor: p.card, borderColor: p.border }]}>
-              {activeWord && (
-                <ScrollView>
-                  <View style={styles.rowBetween}>
-                    <Text style={[styles.heroTitle, { color: p.ink }]}>{activeWord.word}</Text>
-                    <TouchableOpacity onPress={() => setActiveWord(null)} style={[styles.chip, { borderColor: p.border, backgroundColor: p.paper }]}>
-                      <Text style={{ color: p.ink, fontWeight: '800' }}>Đóng</Text>
-                    </TouchableOpacity>
-                  </View>
-                  <TouchableOpacity onPress={() => speak(activeWord.word)}>
-                    <Text style={[styles.subText, { color: p.inkMuted }]}>{activeWord.ipa} · {activeWord.pos} · Band {activeWord.band} (Chạm để nghe)</Text>
+          <View style={styles.modalBg}>
+            {activeWord && (
+              <StickerCard
+                stripeColor={p.accent}
+                borderColor={p.border}
+                cardColor={p.card}
+                shadowColor={p.shadow}
+                style={{ width: '92%' }}>
+                <View style={styles.rowBetween}>
+                  <Text style={[styles.smallMuted, { color: p.inkMuted, fontWeight: '800' }]}>
+                    Band {activeWord.band} · {activeWord.topic}
+                  </Text>
+                  <TouchableOpacity onPress={() => setActiveWord(null)}>
+                    <Text style={{ fontSize: 18, fontWeight: '900', color: p.ink }}>✕</Text>
                   </TouchableOpacity>
-                  <Text style={[styles.bodyBold, { color: p.ink, marginTop: 10, fontSize: 16 }]}>{activeWord.meaning}</Text>
+                </View>
+                <Text style={[styles.modalWord, { color: p.ink }]}>{activeWord.word}</Text>
+                <Text style={[styles.smallMuted, { color: p.inkMuted, fontWeight: '700' }]}>
+                  {activeWord.ipa} · ({activeWord.pos})
+                  {activeWord.scheduledDate ? ` · Lịch: ${formatShortDate(activeWord.scheduledDate)}` : ''}
+                </Text>
+                <Text style={[styles.modalMeaning, { color: p.ink }]}>{activeWord.meaning}</Text>
 
-                  <View style={[styles.miniBox, { borderColor: p.border, marginTop: 12 }]}>
-                    <Text style={[styles.smallMuted, { color: p.inkMuted }]}>IELTS Writing</Text>
-                    <Text style={[styles.bodyBold, { color: p.ink }]}>{activeWord.writingExample}</Text>
-                    {activeWord.writingExampleVi ? <Text style={[styles.smallMuted, { color: p.inkMuted, marginTop: 4 }]}>Nghĩa: {activeWord.writingExampleVi}</Text> : null}
+                {!!activeWord.writingExample && (
+                  <View style={[styles.exBox, { backgroundColor: p.subtle, borderColor: p.border }]}>
+                    <Text style={[styles.exLabel, { color: p.inkMuted }]}>WRITING</Text>
+                    <Text style={{ color: p.ink, fontSize: 13, fontWeight: '700' }}>{activeWord.writingExample}</Text>
+                    {!!activeWord.writingExampleVi && (
+                      <Text style={{ color: p.inkMuted, fontSize: 12, marginTop: 4 }}>{activeWord.writingExampleVi}</Text>
+                    )}
                   </View>
+                )}
 
-                  {activeWord.speakingExample ? (
-                    <View style={[styles.miniBox, { borderColor: p.border, marginTop: 10 }]}>
-                      <Text style={[styles.smallMuted, { color: p.inkMuted }]}>IELTS Speaking</Text>
-                      <Text style={[styles.bodyBold, { color: p.ink }]}>{activeWord.speakingExample}</Text>
-                      {activeWord.speakingExampleVi ? <Text style={[styles.smallMuted, { color: p.inkMuted, marginTop: 4 }]}>Nghĩa: {activeWord.speakingExampleVi}</Text> : null}
-                    </View>
-                  ) : null}
-
-                  <Text style={[styles.smallMuted, { color: p.inkMuted, marginTop: 12, marginBottom: 6 }]}>Mức ưu tiên (P5 cao nhất):</Text>
-                  <View style={{ flexDirection: 'row', gap: 6 }}>
-                    {([5, 4, 3, 2, 1] as PriorityLevel[]).map(lv => (
-                      <TouchableOpacity
-                        key={lv}
-                        onPress={async () => {
-                          const status = lv === 1 ? 'mastered' : lv === 5 ? 'review' : 'learning';
-                          await updateWordProgress(activeWord.id, { priority: lv, status, seenToday: true, missed: false });
-                          setActiveWord({ ...activeWord, priority: lv, status });
-                          await refreshCore();
-                          await refreshLibrary(true);
-                        }}
-                        style={[styles.btn, { flex: 1, backgroundColor: PRIORITY_META[lv].color, borderColor: p.border, opacity: activeWord.priority === lv ? 1 : 0.6 }]}>
-                        <Text style={styles.btnText}>P{lv}</Text>
-                      </TouchableOpacity>
-                    ))}
+                {!!activeWord.speakingExample && (
+                  <View style={[styles.exBox, { backgroundColor: p.subtle, borderColor: p.border }]}>
+                    <Text style={[styles.exLabel, { color: p.inkMuted }]}>SPEAKING</Text>
+                    <Text style={{ color: p.ink, fontSize: 13, fontWeight: '700' }}>{activeWord.speakingExample}</Text>
+                    {!!activeWord.speakingExampleVi && (
+                      <Text style={{ color: p.inkMuted, fontSize: 12, marginTop: 4 }}>{activeWord.speakingExampleVi}</Text>
+                    )}
                   </View>
-                </ScrollView>
-              )}
-            </View>
+                )}
+
+                <View style={{ flexDirection: 'row', gap: 8, marginTop: 12 }}>
+                  <TouchableOpacity
+                    onPress={() => speak(activeWord.word)}
+                    style={[styles.btn, { flex: 1, backgroundColor: p.mint, borderColor: p.border }]}>
+                    <Text style={styles.btnText}>🔊 Nghe</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    onPress={async () => {
+                      await setWordSwipeDecision(activeWord.id, 'repeat_tomorrow', tomorrowKey);
+                      await syncPinnedNotifications(todayKey, settings.startHour).catch(() => {});
+                      setActiveWord(null);
+                      await refreshCore();
+                      Alert.alert('Đã ghim cho ngày mai', `"${activeWord.word}" sẽ hiện cố định ngày mai mà không đẩy từ mới.`);
+                    }}
+                    style={[styles.btn, { flex: 1, backgroundColor: p.blush, borderColor: p.border }]}>
+                    <Text style={styles.btnText}>📌 Ghim mai</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    onPress={async () => {
+                      await setWordSwipeDecision(activeWord.id, 'remember', tomorrowKey);
+                      await syncPinnedNotifications(todayKey, settings.startHour).catch(() => {});
+                      setActiveWord(null);
+                      await refreshCore();
+                    }}
+                    style={[styles.btn, { flex: 1, backgroundColor: p.sage, borderColor: p.border }]}>
+                    <Text style={styles.btnText}>✓ Đã nhớ</Text>
+                  </TouchableOpacity>
+                </View>
+              </StickerCard>
+            )}
           </View>
         </Modal>
       </SafeAreaView>
@@ -793,31 +986,79 @@ export default function App() {
 }
 
 const styles = StyleSheet.create({
-  root: { flex: 1 },
-  center: { flex: 1, alignItems: 'center', justifyContent: 'center' },
-  scrollPad: { padding: 14, paddingBottom: 30 },
-  heroTitle: { fontSize: 28, fontWeight: '900' },
-  sectionTitle: { fontSize: 18, fontWeight: '900', marginTop: 6, marginBottom: 8 },
-  cardHeading: { fontSize: 15, fontWeight: '800' },
-  bigNum: { fontSize: 30, fontWeight: '900', marginVertical: 4 },
-  wordTitle: { fontSize: 18, fontWeight: '900' },
-  bodyText: { fontSize: 14, fontWeight: '600' },
-  bodyBold: { fontSize: 14, fontWeight: '800' },
-  subText: { fontSize: 12, fontWeight: '700' },
-  smallMuted: { fontSize: 11, fontWeight: '600' },
-  linkText: { fontSize: 12, fontWeight: '800', textDecorationLine: 'underline' },
-  rowBetween: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
-  pillText: { fontSize: 11, fontWeight: '800', borderWidth: 1.5, borderRadius: 999, paddingHorizontal: 8, paddingVertical: 2 },
-  miniBox: { borderWidth: 1.5, borderRadius: 12, padding: 10 },
-  input: { borderWidth: 2, borderRadius: 14, paddingHorizontal: 12, paddingVertical: 9, fontSize: 13, fontWeight: '700' },
-  chip: { borderWidth: 1.8, borderRadius: 999, paddingHorizontal: 12, paddingVertical: 6, marginRight: 6, justifyContent: 'center' },
-  chipText: { fontSize: 11, fontWeight: '800' },
-  btn: { borderWidth: 2, borderRadius: 14, paddingVertical: 11, alignItems: 'center', justifyContent: 'center' },
-  btnText: { fontSize: 12, fontWeight: '900', color: '#3d434c' },
-  optBtn: { borderWidth: 1.8, borderRadius: 12, padding: 11, marginBottom: 7 },
-  tabBar: { flexDirection: 'row', borderTopWidth: 2, paddingVertical: 8, paddingHorizontal: 6, justifyContent: 'space-around' },
-  tabItem: { paddingHorizontal: 10, paddingVertical: 6, borderRadius: 12, borderWidth: 1.8 },
-  tabText: { fontSize: 11, fontWeight: '800' },
-  modalBackdrop: { flex: 1, backgroundColor: 'rgba(61,67,76,0.55)', justifyContent: 'flex-end' },
-  modalCard: { borderTopLeftRadius: 26, borderTopRightRadius: 26, borderWidth: 2.5, padding: 18, maxHeight: '85%' },
+  safe: { flex: 1 },
+  header: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    paddingHorizontal: 16,
+    paddingVertical: 10,
+    borderBottomWidth: 2,
+  },
+  brand: { fontSize: 22, fontWeight: '900' },
+  subBrand: { fontSize: 12, fontWeight: '600', marginTop: 1 },
+  streakPill: { borderWidth: 2, borderRadius: 999, paddingHorizontal: 12, paddingVertical: 5 },
+  streakText: { fontSize: 12, fontWeight: '900', color: '#3d434c' },
+  scrollPad: { padding: 14, paddingBottom: 28 },
+  heroTitle: { fontSize: 20, fontWeight: '900', marginBottom: 10 },
+  statRow: { flexDirection: 'row', gap: 8, marginBottom: 10 },
+  statNum: { fontSize: 22, fontWeight: '900', textAlign: 'center' },
+  statLbl: { fontSize: 11, fontWeight: '700', textAlign: 'center', marginTop: 2 },
+  cardHeading: { fontSize: 15, fontWeight: '900' },
+  smallMuted: { fontSize: 12.5 },
+  tinyMeta: { fontSize: 11, fontWeight: '600' },
+  rowBetween: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
+  wordRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    borderWidth: 1.5,
+    borderRadius: 12,
+    padding: 10,
+    marginTop: 8,
+    gap: 8,
+  },
+  wordTitle: { fontSize: 15, fontWeight: '900' },
+  tagPill: { borderWidth: 1.5, borderRadius: 8, paddingHorizontal: 8, paddingVertical: 3, fontSize: 11, fontWeight: '800', color: '#3d434c' },
+  miniBtn: { borderWidth: 1.5, borderRadius: 10, paddingHorizontal: 10, paddingVertical: 6 },
+  miniBtnText: { fontSize: 11, fontWeight: '900', color: '#3d434c' },
+  input: { borderWidth: 2, borderRadius: 12, paddingHorizontal: 12, paddingVertical: 9, fontSize: 13 },
+  chipBar: { flexGrow: 0, flexShrink: 0, marginTop: 8 },
+  chipBarContent: { alignItems: 'center', paddingVertical: 4, paddingRight: 12 },
+  chip: {
+    borderWidth: 1.5,
+    borderRadius: 999,
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    minHeight: 36,
+    justifyContent: 'center',
+    alignItems: 'center',
+    marginRight: 8,
+  },
+  weekRow: { flexDirection: 'row', justifyContent: 'space-between', marginTop: 10, gap: 6 },
+  dayBubble: {
+    flex: 1,
+    borderWidth: 1.5,
+    borderRadius: 12,
+    paddingVertical: 6,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  quoteBox: { borderWidth: 1.5, borderRadius: 12, padding: 10, marginTop: 10 },
+  quoteEn: { fontSize: 13, fontWeight: '800', fontStyle: 'italic', lineHeight: 18 },
+  quoteVi: { fontSize: 12, marginTop: 4, lineHeight: 17 },
+  chipText: { fontSize: 12, fontWeight: '800' },
+  libCard: { borderWidth: 2, borderRadius: 14, padding: 12, marginBottom: 8 },
+  bigBtn: { borderWidth: 2, borderRadius: 14, paddingVertical: 14, alignItems: 'center' },
+  bigBtnText: { fontSize: 14, fontWeight: '900', color: '#3d434c' },
+  btn: { borderWidth: 2, borderRadius: 12, paddingVertical: 10, alignItems: 'center' },
+  btnText: { fontSize: 12.5, fontWeight: '900', color: '#3d434c' },
+  optBtn: { borderWidth: 1.5, borderRadius: 10, padding: 10, marginTop: 8 },
+  nav: { flexDirection: 'row', borderTopWidth: 2, paddingHorizontal: 8, paddingVertical: 8, gap: 4 },
+  navItem: { flex: 1, alignItems: 'center', paddingVertical: 8, borderRadius: 12 },
+  navText: { fontSize: 11, fontWeight: '900' },
+  modalBg: { flex: 1, backgroundColor: 'rgba(0,0,0,0.45)', alignItems: 'center', justifyContent: 'center' },
+  modalWord: { fontSize: 28, fontWeight: '900', marginTop: 6 },
+  modalMeaning: { fontSize: 16, fontWeight: '800', marginTop: 8 },
+  exBox: { borderWidth: 1.5, borderRadius: 12, padding: 10, marginTop: 10 },
+  exLabel: { fontSize: 10, fontWeight: '900', marginBottom: 3 },
 });

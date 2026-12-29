@@ -2,7 +2,7 @@
   "expo": {
     "name": "IELTS Pulse",
     "slug": "ielts-pulse",
-    "version": "6.0.0",
+    "version": "7.0.0",
     "orientation": "portrait",
     "userInterfaceStyle": "automatic",
     "backgroundColor": "#faf8f2",
@@ -13,7 +13,7 @@
     },
     "android": {
       "package": "com.ieltspulse.notebook",
-      "versionCode": 6,
+      "versionCode": 7,
       "adaptiveIcon": {
         "backgroundColor": "#c2e3e1"
       },
@@ -35,7 +35,7 @@
       "./plugins/withIeltsWidget"
     ],
     "extra": {
-      "schemaVersion": 6
+      "schemaVersion": 7
     }
   }
 }

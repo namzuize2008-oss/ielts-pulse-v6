@@ -10,33 +10,26 @@ export interface WidgetWordEntry {
   pos: string;
   band: string;
   topic: string;
-  priority: number;
+  isPinned?: boolean;
   meaning: string;
   writingExample: string;
   writingExampleVi: string;
 }
 
-export function wordToWidgetEntry(hour: number, w: VocabWord): WidgetWordEntry {
+export function wordToWidgetEntry(hour: number, w: VocabWord, isPinned = false): WidgetWordEntry {
   return {
     hour,
     id: w.id,
     word: w.word,
     ipa: w.ipa,
     pos: w.pos,
-    band: w.band,
+    band: String(w.band),
     topic: w.topic,
-    priority: w.priority,
+    isPinned,
     meaning: w.meaning,
     writingExample: w.writingExample || '',
     writingExampleVi: w.writingExampleVi || '',
   };
-}
-
-export function getLocalDateKey(d: Date): string {
-  const y = d.getFullYear();
-  const m = String(d.getMonth() + 1).padStart(2, '0');
-  const day = String(d.getDate()).padStart(2, '0');
-  return `${y}-${m}-${day}`;
 }
 
 export async function syncWidgetData(
