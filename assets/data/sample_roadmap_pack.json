@@ -1,0 +1,156 @@
+{
+  "packName": "Tuần 1 · Environment & Technology (Đề khó mẫu)",
+  "source": "Roadmap Tuần 1",
+  "schemaVersion": 6,
+  "roadmap": [
+    {
+      "id": "rm1",
+      "week": "Tuần 1",
+      "label": "Ngày 1–2 · Giảm tác động & Biến đổi khí hậu",
+      "topic": "Environment",
+      "priority": 4,
+      "targetWords": [
+        "mitigate",
+        "exacerbate",
+        "irreversible"
+      ],
+      "note": "Luyện dùng trong thân bài Writing Task 2 dạng Cause–Solution."
+    },
+    {
+      "id": "rm2",
+      "week": "Tuần 1",
+      "label": "Ngày 3–4 · Đời sống số & Tự động hóa",
+      "topic": "Technology",
+      "priority": 4,
+      "targetWords": [
+        "ubiquitous",
+        "obsolete",
+        "proliferate"
+      ],
+      "note": "Kết hợp Speaking Part 3 khi nói về xu hướng công nghệ."
+    },
+    {
+      "id": "rm3",
+      "week": "Tuần 1",
+      "label": "Ngày 5–7 · Sức khỏe & Ôn tổng hợp",
+      "topic": "Health",
+      "priority": 4,
+      "targetWords": [
+        "sedentary",
+        "vulnerable",
+        "detrimental"
+      ],
+      "note": "Làm đề kiểm tra 23:00 để đẩy từ sai sang P5 ngày hôm sau."
+    }
+  ],
+  "quizzes": {
+    "mcq": [
+      {
+        "word": "mitigate",
+        "ipa": "/ˈmɪt.ɪ.ɡeɪt/",
+        "band": 7.5,
+        "topic": "Environment",
+        "prompt": "Sắc thái nghĩa chính xác nhất của 'mitigate' trong IELTS Writing là gì?",
+        "options": [
+          "Loại bỏ hoàn toàn nguyên nhân gốc rễ của vấn đề",
+          "Giảm thiểu, làm dịu bớt mức độ nghiêm trọng của tác động tiêu cực",
+          "Trì hoãn việc áp dụng quy định bảo vệ môi trường",
+          "Đo lường và thống kê mức độ thiệt hại sau thiên tai"
+        ],
+        "correct": 1,
+        "explanation": "'Mitigate' nghĩa là làm giảm nhẹ hậu quả/rủi ro xấu; không đồng nghĩa với 'eliminate' (loại bỏ triệt để)."
+      },
+      {
+        "word": "exacerbate",
+        "ipa": "/ɪɡˈzæs.ə.beɪt/",
+        "band": 8.0,
+        "topic": "Environment",
+        "prompt": "Chọn định nghĩa diễn tả đúng sắc thái của 'exacerbate':",
+        "options": [
+          "Làm cho một vấn đề vốn đã tệ trở nên trầm trọng hơn nữa",
+          "Tạo ra giải pháp thay thế tạm thời nhưng thiếu bền vững",
+          "Duy trì tình trạng hiện tại ở mức ổn định không đổi",
+          "Thổi phồng số liệu thống kê trong báo cáo truyền thông"
+        ],
+        "correct": 0,
+        "explanation": "'Exacerbate' chỉ đi với danh từ tiêu cực (congestion, inequality, stress) để nhấn mạnh sự xấu đi rõ rệt."
+      },
+      {
+        "word": "ubiquitous",
+        "ipa": "/juːˈbɪk.wɪ.təs/",
+        "band": 8.0,
+        "topic": "Technology",
+        "prompt": "Chọn giải nghĩa chuẩn nhất cho 'ubiquitous' (khác với 'popular'):",
+        "options": [
+          "Được yêu thích nhất thời trong một nhóm nhỏ",
+          "Có mức giá đắt đỏ nhưng hiệu suất vượt trội",
+          "Xuất hiện và hiện diện ở gần như khắp mọi nơi cùng lúc",
+          "Chỉ phổ biến ở giới trẻ thành thị"
+        ],
+        "correct": 2,
+        "explanation": "'Ubiquitous' nhấn mạnh tính hiện diện khắp nơi (everywhere at once), sắc thái học thuật mạnh hơn 'popular'."
+      },
+      {
+        "word": "detrimental",
+        "ipa": "/ˌdet.rɪˈmen.təl/",
+        "band": 8.0,
+        "topic": "Health",
+        "prompt": "Trong câu '...has a detrimental impact on wellbeing', 'detrimental' gần nghĩa nhất với:",
+        "options": [
+          "Không thể dự đoán trước được kết quả lâu dài",
+          "Gây hại rõ rệt, làm suy giảm chất lượng hoặc lợi ích",
+          "Cần thêm bằng chứng thực nghiệm để kiểm chứng",
+          "Ít ảnh hưởng và chỉ mang tính ngắn hạn"
+        ],
+        "correct": 1,
+        "explanation": "'Detrimental' là từ Band 8.0 thay cho 'harmful/damaging', thường đi với 'to' hoặc 'impact/effect'."
+      }
+    ],
+    "cloze": [
+      {
+        "word": "exacerbate",
+        "pos": "verb",
+        "band": 8.0,
+        "meaning": "Làm trầm trọng thêm một vấn đề xấu",
+        "sentence": "Short-sighted urban planning can __________ traffic congestion and worsen air quality over time.",
+        "hint": "ex________",
+        "explanation": "Động từ 'exacerbate' collocate tự nhiên với congestion, crisis, inequality."
+      },
+      {
+        "word": "ubiquitous",
+        "pos": "adjective",
+        "band": 8.0,
+        "meaning": "Có mặt ở khắp mọi nơi",
+        "sentence": "Digital payment apps have become so __________ that many young consumers rarely carry cash.",
+        "hint": "ub________",
+        "explanation": "Tính từ 'ubiquitous' đi sau 'become/be' để miêu tả công nghệ phủ khắp đời sống."
+      }
+    ],
+    "passage": {
+      "title": "Urban Heat & Smart Adaptation",
+      "text": "As extreme temperatures intensify, poorly designed cities can exacerbate heat stress for vulnerable residents, particularly the elderly. Although digital devices have become ubiquitous in modern households, experts warn that prolonged sedentary routines are still detrimental to long-term health. Consequently, municipal planners are combining smart monitoring tools with expanded green spaces to mitigate these adverse effects before urban environmental damage becomes irreversible.",
+      "targetWords": [
+        "exacerbate",
+        "vulnerable",
+        "ubiquitous",
+        "sedentary",
+        "detrimental",
+        "mitigate",
+        "irreversible"
+      ],
+      "questions": [
+        {
+          "prompt": "Các nhà quy hoạch đô thị kết hợp công nghệ giám sát với không gian xanh nhằm mục đích gì?",
+          "options": [
+            "Đưa nhiệt độ thành phố về mức trước công nghiệp hóa",
+            "Giảm thiểu tác động bất lợi trước khi thiệt hại không thể đảo ngược",
+            "Hạn chế người cao tuổi dùng thiết bị số",
+            "Loại bỏ hoàn toàn việc làm văn phòng ở đô thị"
+          ],
+          "correct": 1,
+          "explanation": "Đoạn văn nêu rõ: 'to mitigate these adverse effects before urban environmental damage becomes irreversible'."
+        }
+      ]
+    }
+  }
+}
